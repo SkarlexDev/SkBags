@@ -30,6 +30,8 @@ local tabState = {
     warband = { selected = 1, offset = 0, allTabs = true },
 }
 
+local isLegacyInterface = SKLib.isLegacyInterface
+
 -- 12.1.7 / Midnight secret-value guards
 local function SafeNum(val, fallback)
     if type(val) == "number" then
@@ -492,9 +494,12 @@ local function Build()
     Btn("Options", 80, ToggleCfg):SetPoint("TOPRIGHT", -42, -9)
 
     typeButtons.character = Btn("Bank", 88, function() bankType = "character"; SkBank_Refresh() end)
-    typeButtons.warband = Btn("Warband", 88, function() bankType = "warband"; SkBank_Refresh() end)
     typeButtons.character:SetPoint("TOPLEFT", 120, -9)
-    typeButtons.warband:SetPoint("LEFT", typeButtons.character, "RIGHT", 6, 0)
+    if not isLegacyInterface then
+        typeButtons.warband = Btn("Warband", 88, function() bankType = "warband"; SkBank_Refresh() end)
+        typeButtons.warband:SetPoint("LEFT", typeButtons.character, "RIGHT", 6, 0)
+        
+    end  
 
     searchBox = EditBox(260); searchBox:SetPoint("TOPLEFT", 12, -44)
     placeholder = Text(searchBox, 13); placeholder:SetPoint("LEFT", 8, 0); placeholder:SetText("Search..."); placeholder:SetAlpha(0.5)
@@ -512,6 +517,7 @@ local function Build()
     reagentBtn:SetPoint("RIGHT", sortBtn, "LEFT", -6, 0)
 
     warbandText = Text(frame, 14); warbandText:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 12, 42)
+   
     local amtLbl = Text(frame, 13); amtLbl:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 12, 14); amtLbl:SetText("Amount (gold):")
     amountBox = EditBox(100); amountBox:SetNumeric(true); amountBox:SetPoint("LEFT", amtLbl, "RIGHT", 8, 0)
     amountBox:SetScript("OnEscapePressed", amountBox.ClearFocus)
@@ -546,7 +552,9 @@ function SkBank_Refresh()
 
     title:SetText(bankType == "warband" and "Warband Bank" or "Bank")
     SetHighlight(typeButtons.character, bankType == "character")
-    SetHighlight(typeButtons.warband, bankType == "warband")
+    if not isLegacyInterface then
+        SetHighlight(typeButtons.warband, bankType == "warband")
+    end
 
     for i = 0, math.max(#tabs, #tabButtons) do
         local b = TabButton(i)
@@ -620,7 +628,9 @@ function SkBank_Refresh()
     local okBal, bal = pcall(C_Bank.FetchDepositedMoney, Enum.BankType.Account)
     local wbGold = bankOpen and okBal and bal or (db.warband and db.warband.money)
     warbandText:SetShown(bankOpen)
-    warbandText:SetText("Warband gold  " .. Money(wbGold))
+    if not isLegacyInterface then 
+        warbandText:SetText("Warband gold  " .. Money(wbGold))
+    end
 
     local canDep = CanBankMoney(Enum.BankType.Account, false)
     local canWdr = CanBankMoney(Enum.BankType.Account, true)
@@ -643,7 +653,9 @@ end
 local function OpenBank()
     if not frame then Build() end
     tabState.character.allTabs = true
-    tabState.warband.allTabs = true
+    if not isLegacyInterface then
+        tabState.warband.allTabs = true
+    end
     frame:Show()
     SkBank_Refresh()
 end
@@ -659,7 +671,9 @@ local function SyncBank()
     local wbTabs = FetchTabs(Enum.BankType.Account)
     if wbTabs then
         local okBal, bal = pcall(C_Bank.FetchDepositedMoney, Enum.BankType.Account)
-        db.warband = { tabs = wbTabs, money = okBal and bal or 0, time = time() }
+        if not isLegacyInterface then
+            db.warband = { tabs = wbTabs, money = okBal and bal or 0, time = time() }
+        end
     end
     SkBank_Refresh()
 end

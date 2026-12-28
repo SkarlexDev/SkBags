@@ -16,6 +16,8 @@ local DEFAULTS = {
     emptyTop = true, fillReagent = true, autoSell = false, tooltipCounts = true,
 }
 
+local isLegacyInterface = SKLib.isLegacyInterface
+
 local db
 local buttons, railButtons, bagButtons, slotList = {}, {}, {}, {}
 local items, waiting, blizzard = {}, {}, {}
@@ -362,7 +364,13 @@ local function StartSort()
 end
 
 -- Search language -------------------------------------------
-local QUALITY = { poor = 0, common = 1, uncommon = 2, rare = 3, epic = 4, legendary = 5, artifact = 6, heirloom = 7 }
+local QUALITY = { poor = 0, common = 1, uncommon = 2, rare = 3, epic = 4 }
+local QUALITYLABELS = { "poor", "common", "uncommon", "rare", "epic" }
+if not isLegacyInterface then
+    QUALITY = { poor = 0, common = 1, uncommon = 2, rare = 3, epic = 4, legendary = 5, artifact = 6, heirloom = 7 }
+    QUALITYLABELS = { "poor", "common", "uncommon", "rare", "epic", "legendary", "artifact", "heirloom" }
+end
+
 
 local function SplitOutsideQuotes(text, separator)
     local out, current, quoted = {}, "", false
@@ -925,7 +933,7 @@ do
     Label("Name (comma = or)", 10, -10); nameBox = Input(10, -26, 228)
     Label("Exclude", 10, -54); excludeBox = Input(10, -70, 228)
     Label("Quality", 10, -100)
-    for i, name in ipairs({ "poor", "common", "uncommon", "rare", "epic", "legendary", "artifact", "heirloom" }) do
+    for i, name in ipairs(QUALITYLABELS) do
         local _, _, _, hex = C_Item.GetItemQualityColor(i - 1)
         qualities[i] = Toggle("|c" .. hex .. name:gsub("^%l", string.upper) .. "|r", i, -116)
         qualities[i].key = name
