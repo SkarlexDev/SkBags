@@ -1,0 +1,13 @@
+package-as: SkBags
+
+required-dependencies:
+    - sklib
+
+manual-changelog:
+    filename: CHANGELOG.md
+    markup-type: markdown
+
+ignore:
+    - DEV
+    - README.md
+    - overview.md

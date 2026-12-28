@@ -1,8 +1,8 @@
-## Interface: 120107, 120200, 16001, 11509, 50504, 40402, 30404, 20506
+## Interface: 120107, 120200, 16001, 16002
 ## Title: SkBags
 ## Notes: Unified event-driven bag addon
 ## Author: Skarlex
-## Version: 0.0.3
+## Version: 0.0.4
 ## Dependencies: SKLib
 ## SavedVariables: SkBagsDB
 

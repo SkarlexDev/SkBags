@@ -1,55 +1,45 @@
 local SKLib = assert(_G.SKLib, "SkBags requires SKLib")
 local UI, COLORS = SKLib.UI, SKLib.Theme.colors
 
-local SIZE, GAP, PAD, TOP = 34, 3, 10, 90
+-- Client compatibility --------------------------------------
+-- Single place for everything that depends on the legacy interface.
+local isLegacy = SKLib.isLegacyInterface
+if type(isLegacy) == "function" then isLegacy = isLegacy(SKLib) end
+
+local playerName = UnitName("player")
+if isLegacy then
+    local _, surname = UnitFullName("player")
+    playerName = playerName .. surname
+end
+
+-- Index - 1 is the item quality ID.
+local QUALITY_LABELS = { "poor", "common", "uncommon", "rare", "epic" }
+if not isLegacy then
+    for _, name in ipairs({ "legendary", "artifact", "heirloom" }) do
+        QUALITY_LABELS[#QUALITY_LABELS + 1] = name
+    end
+end
+
+local QUALITY = {}
+for i, name in ipairs(QUALITY_LABELS) do QUALITY[name] = i - 1 end
+
+-- Constants -------------------------------------------------
+local PAD, TOP, ROW = 10, 90, 36
+local TICK, STALL = 0.08, 3
 local WHITE, ICONS = "Interface\\Buttons\\WHITE8x8", "Interface\\Icons\\"
+local ACCENT, LINE = COLORS.accent, COLORS.border
+
 local CATS = {
     { "Gear", "INV_Chest_Chain" }, { "Consumables", "INV_Potion_54" },
     { "Materials", "INV_Fabric_Linen_01" }, { "Quest", "INV_Misc_Note_01" },
     { "Other", "INV_Misc_Gear_01" }, { "Junk", "INV_Misc_Coin_01" },
 }
-local ACCENT, LINE = COLORS.accent, COLORS.border
 local DEFAULTS = {
     width = 12, size = 34, gap = 3, scale = 1, opacity = 1, dim = 0.2, countSize = 14, levelSize = 13,
     showLevel = true, showCount = true, qualityBorders = true, materialBorders = true, reagentBorders = true,
     showMoney = true, showFree = true, showBags = false, locked = false,
     emptyTop = true, fillReagent = true, autoSell = false, tooltipCounts = true,
 }
-
-local isLegacyInterface = SKLib.isLegacyInterface
-
-local db
-local buttons, railButtons, bagButtons, slotList = {}, {}, {}, {}
-local items, waiting, blizzard = {}, {}, {}
-local filter, hoverBag = nil, nil
-local terms = {}
-local dirty, renderQueued, syncQueued = true, false, false
-local viewing, charKey
-local viewButtons, charLists = {}, {}
-
--- Secret-value guards (12.1.7 / Midnight)
-local function SafeNum(val, fallback)
-    if type(val) == "number" then
-        if type(issecretvalue) == "function" then
-            local ok, secret = pcall(issecretvalue, val)
-            if ok and secret then return fallback end
-        end
-        return val
-    end
-    return fallback
-end
-
-local function SafeStr(val, fallback)
-    if type(val) == "string" then
-        if type(issecretvalue) == "function" then
-            local ok, secret = pcall(issecretvalue, val)
-            if ok and secret then return fallback end
-        end
-        return val
-    end
-    return fallback
-end
-
 local EQUIP_SLOTS = {
     INVTYPE_HEAD = 1, INVTYPE_NECK = 2, INVTYPE_SHOULDER = 3, INVTYPE_BODY = 4,
     INVTYPE_CHEST = 5, INVTYPE_ROBE = 5, INVTYPE_WAIST = 6, INVTYPE_LEGS = 7,
@@ -60,16 +50,77 @@ local EQUIP_SLOTS = {
     INVTYPE_RELIC = 24, INVTYPE_TABARD = 25,
 }
 local RANK = { [0] = 1, [2] = 2, [4] = 3, [3] = 4, [8] = 5, [7] = 6, [9] = 7, [12] = 8 }
+local SORT_KEYS = { { "quality", true }, { "rank" }, { "sub" }, { "equip" }, { "ilvl", true },
+    { "price", true }, { "name" }, { "id" }, { "count", true }, { "sig" } }
 
+-- State -----------------------------------------------------
+local SIZE, GAP = DEFAULTS.size, DEFAULTS.gap
+local db, charKey, viewing
+local buttons, viewButtons, railButtons, bagButtons = {}, {}, {}, {}
+local items, slotList, waiting, blizzard, charLists = {}, {}, {}, {}, {}
+local terms, filter, hoverBag = {}, nil, nil
+local dirty, renderQueued, syncQueued = true, false, false
+local sortRun, sorting = 0, false
+
+-- Forward declarations
+local Queue, Render
+local ShowAlts, ToggleAdvanced, ToggleConfig
+
+-- Utilities -------------------------------------------------
+-- Secret-value guards (12.1.7 / Midnight)
+local function IsSecret(val)
+    if type(issecretvalue) ~= "function" then return false end
+    local ok, secret = pcall(issecretvalue, val)
+    return ok and secret
+end
+
+local function SafeNum(val, fallback)
+    if type(val) == "number" and not IsSecret(val) then return val end
+    return fallback
+end
+
+local function SafeStr(val, fallback)
+    if type(val) == "string" and not IsSecret(val) then return val end
+    return fallback
+end
+
+local function IsReagentBagID(bag)
+    return bag == Enum.BagIndex.ReagentBag
+end
+
+local function SplitOutsideQuotes(text, separator)
+    local out, current, quoted = {}, "", false
+    for c in text:gmatch(".") do
+        if c == '"' then quoted = not quoted end
+        if not quoted and c:match(separator) then
+            if current ~= "" then out[#out + 1] = current end
+            current = ""
+        else
+            current = current .. c
+        end
+    end
+    if current ~= "" then out[#out + 1] = current end
+    return out
+end
+
+local function ClassName(c, nameOnly)
+    local color = RAID_CLASS_COLORS[c.class]
+    local text = nameOnly and c.name or (c.name .. " - " .. c.realm)
+    return color and color:WrapTextInColorCode(text) or text
+end
+
+-- UI helpers ------------------------------------------------
 local function Font(fs, size, flags)
     fs:SetFont(SKLib.Theme.fonts.interface, size, flags or "")
     return fs
 end
+
 local function Text(parent, size)
     local fs = UI:FontBuilder({ parent = parent, size = size })
     fs:ClearAllPoints()
     return fs
 end
+
 local function Panel(parent, name, bg)
     local f = UI:FrameBuilder({ parent = parent, frameName = name,
         background = bg or COLORS.background, border = COLORS.border })
@@ -102,14 +153,6 @@ local function ShowTooltip(owner, anchor, title, lines)
     end
     GameTooltip:Show()
 end
-
-local win = Panel(UIParent, "SkBagsFrame")
-win:Hide()
-win:SetFrameStrata("HIGH")
-win:SetClampedToScreen(true)
-win:EnableMouse(true)
-win:SetMovable(true)
-win:RegisterForDrag("LeftButton")
 
 local function IconButton(parent, icon, size, tip, onClick)
     local b = UI:ButtonBuilder({ parent = parent, width = size, height = size,
@@ -179,15 +222,44 @@ local function Scan()
     return free, total
 end
 
--- Sort engine -----------------------------------------------
-local TICK, STALL = 0.08, 3
-local sortRun = 0
-local sorting = false
-
-local function IsReagentBagID(bag)
-    return bag == Enum.BagIndex.ReagentBag
+-- Character snapshots (bags only)
+local function Snapshot()
+    local old = db.chars[charKey]
+    if #slotList == 0 or (#items == 0 and old) then return end
+    local list = {}
+    for i, e in ipairs(slotList) do
+        local it = e.item
+        if it then
+            list[i] = { id = it.id, link = it.link, name = it.name, icon = it.icon, count = it.count,
+                quality = it.quality, ilvl = it.ilvl, boe = it.boe, cat = it.cat }
+        else
+            list[i] = false
+        end
+    end
+    db.chars[charKey] = { name = playerName, realm = GetRealmName(),
+        class = select(2, UnitClass("player")), money = GetMoney(), time = time(), slots = list }
 end
 
+local function CountOn(c, id)
+    local n = 0
+    for _, it in ipairs(c.slots or {}) do
+        if it and (it.id or tonumber((it.link or ""):match("item:(%d+)"))) == id then n = n + (it.count or 1) end
+    end
+    return n
+end
+
+local function SellJunk()
+    if not (MerchantFrame and MerchantFrame:IsShown()) then print("SkBags: open a vendor first."); return end
+    local sold = 0
+    for _, item in ipairs(items) do
+        if item.cat == "Junk" and not item.noValue and not item.locked and sold < 12 then
+            C_Container.UseContainerItem(item.bag, item.slot); sold = sold + 1
+        end
+    end
+    print("SkBags: sold " .. sold .. " junk stacks.")
+end
+
+-- Sort engine -----------------------------------------------
 local function StopSort(msg)
     sorting = false
     sortRun = sortRun + 1
@@ -285,9 +357,6 @@ local function FillReagentBag(normal, reagent, busy)
     return work
 end
 
-local SORT_KEYS = { { "quality", true }, { "rank" }, { "sub" }, { "equip" }, { "ilvl", true },
-    { "price", true }, { "name" }, { "id" }, { "count", true }, { "sig" } }
-
 local function Before(a, b)
     for _, k in ipairs(SORT_KEYS) do
         local x, y = a[k[1]], b[k[1]]
@@ -364,29 +433,6 @@ local function StartSort()
 end
 
 -- Search language -------------------------------------------
-local QUALITY = { poor = 0, common = 1, uncommon = 2, rare = 3, epic = 4 }
-local QUALITYLABELS = { "poor", "common", "uncommon", "rare", "epic" }
-if not isLegacyInterface then
-    QUALITY = { poor = 0, common = 1, uncommon = 2, rare = 3, epic = 4, legendary = 5, artifact = 6, heirloom = 7 }
-    QUALITYLABELS = { "poor", "common", "uncommon", "rare", "epic", "legendary", "artifact", "heirloom" }
-end
-
-
-local function SplitOutsideQuotes(text, separator)
-    local out, current, quoted = {}, "", false
-    for c in text:gmatch(".") do
-        if c == '"' then quoted = not quoted end
-        if not quoted and c:match(separator) then
-            if current ~= "" then out[#out + 1] = current end
-            current = ""
-        else
-            current = current .. c
-        end
-    end
-    if current ~= "" then out[#out + 1] = current end
-    return out
-end
-
 local function ParseTerm(token)
     local neg = #token > 1 and token:sub(1, 1) == "-"
     local body = neg and token:sub(2) or token
@@ -456,9 +502,16 @@ local function Dim()
     end
 end
 
--- Item buttons ----------------------------------------------
-local Queue, Render
+-- Main window -----------------------------------------------
+local win = Panel(UIParent, "SkBagsFrame")
+win:Hide()
+win:SetFrameStrata("HIGH")
+win:SetClampedToScreen(true)
+win:EnableMouse(true)
+win:SetMovable(true)
+win:RegisterForDrag("LeftButton")
 
+-- Item buttons ----------------------------------------------
 local function NewButton(i)
     local holder = CreateFrame("Frame", nil, win)
     holder:SetSize(SIZE, SIZE)
@@ -553,151 +606,6 @@ local function Fill(b, entry)
     end
 end
 
--- Header, filters, bags --------------------------------------
-local title = Text(win, 16)
-title:SetPoint("TOPLEFT", PAD, -12)
-local close = UI:ButtonBuilder({ parent = win, width = 22, height = 22, text = "X",
-    onClickScript = function() CloseAllBags() end })
-close:ClearAllPoints()
-close:SetPoint("TOPRIGHT", -PAD, -7)
-local money = Text(win, 14)
-local footer = Text(win, 13)
-footer:SetPoint("TOPRIGHT", -PAD, -67)
-
-local cfgPanel, ToggleConfig
-local bagBar, altPanel, ShowAlts, sell, advPanel, ToggleAdvanced
-local bagToggle = IconButton(win, "INV_Misc_Bag_07", 24, "Show / hide bags", function()
-    if viewing then return end
-    db.showBags = not db.showBags
-    bagBar:SetShown(db.showBags)
-    Queue()
-end)
-bagToggle:SetPoint("TOPRIGHT", -PAD, -34)
-local altButton = IconButton(win, "INV_Misc_GroupLooking", 24, "Characters and gold", function() ShowAlts() end)
-altButton:SetPoint("RIGHT", bagToggle, "LEFT", -5, 0)
-local sortButton = IconButton(win, "INV_Pet_Broom", 24, "Sort bags", function() StartSort() end)
-sortButton:SetPoint("RIGHT", altButton, "LEFT", -5, 0)
-local sellButton = IconButton(win, "INV_Misc_Coin_02", 24, "Sell junk (vendor)", function() sell() end)
-sellButton:SetPoint("RIGHT", sortButton, "LEFT", -5, 0)
-
-local backButton = UI:ButtonBuilder({ parent = win, width = 53, height = 24, text = "Back",
-    onClickScript = function()
-        viewing = nil
-        Render()
-        for _, list in ipairs(charLists) do
-            if list:IsVisible() then list:Update() end
-        end
-    end })
-backButton:ClearAllPoints()
-backButton:SetPoint("RIGHT", altButton, "LEFT", -5, 0)
-backButton:Hide()
-
-local configButton = IconButton(win, "Trade_Engineering", 22, "Settings", function() ToggleConfig() end)
-configButton:SetPoint("RIGHT", close, "LEFT", -5, 0)
-money:ClearAllPoints()
-money:SetPoint("RIGHT", configButton, "LEFT", -8, 0)
-
-local search = UI:FrameBuilder({ parent = win, frameType = "EditBox", background = COLORS.panel, border = COLORS.border })
-search:ClearAllPoints()
-search:SetPoint("TOPLEFT", PAD, -34)
-local advButton = IconButton(win, "INV_Misc_Spyglass_03", 24, "Advanced search", function() ToggleAdvanced() end)
-advButton:SetPoint("RIGHT", sellButton, "LEFT", -5, 0)
-search:SetPoint("RIGHT", advButton, "LEFT", -6, 0)
-search:SetHeight(24)
-search:SetTextInsets(8, 8, 0, 0)
-search:SetAutoFocus(false)
-Font(search, 14)
-search:SetTextColor(unpack(COLORS.text))
-local placeholder = Text(search, 13)
-placeholder:SetPoint("LEFT", 8, 0)
-placeholder:SetText("Search...")
-placeholder:SetAlpha(0.5)
-search:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus() end)
-search:SetScript("OnEnterPressed", search.ClearFocus)
-search:SetScript("OnTextChanged", function(self)
-    local text = self:GetText()
-    placeholder:SetShown(text == "")
-    wipe(terms)
-    for _, token in ipairs(SplitOutsideQuotes(text:lower(), "%s")) do
-        local t = ParseTerm(token)
-        if t then terms[#terms + 1] = t end
-    end
-    Dim()
-end)
-
-local function UpdateFilters()
-    for name, b in pairs(railButtons) do
-        b.normalBorderColor = filter == name and ACCENT or LINE
-        b:SetBackdropBorderColor(unpack(b.normalBorderColor))
-    end
-    Dim()
-end
-
-for i, cat in ipairs(CATS) do
-    local b = IconButton(win, cat[2], 20, cat[1], function()
-        filter = filter ~= cat[1] and cat[1] or nil
-        UpdateFilters()
-    end)
-    b:SetPoint("TOPLEFT", PAD + (i - 1) * 23, -63)
-    railButtons[cat[1]] = b
-end
-
-bagBar = Panel(win)
-bagBar:SetSize(5 * 34 + 6, 40)
-bagBar:SetPoint("BOTTOMLEFT", win, "TOPLEFT", 0, 4)
-
-for i = 1, 5 do
-    local bag = Enum.BagIndex.Backpack + i
-    local b = IconButton(bagBar, "INV_Misc_Bag_08", 32, nil, function()
-        local slot = C_Container.ContainerIDToInventoryID(bag)
-        if CursorHasItem() then PutItemInBag(slot) else PickupBagFromSlot(slot) end
-    end)
-    b:SetPoint("LEFT", 4 + (i - 1) * 34, 0)
-    b:RegisterForDrag("LeftButton")
-    b:SetScript("OnDragStart", function() PickupBagFromSlot(C_Container.ContainerIDToInventoryID(bag)) end)
-    b:SetScript("OnReceiveDrag", function() PutItemInBag(C_Container.ContainerIDToInventoryID(bag)) end)
-    b:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetFrameStrata("TOOLTIP")
-        if not GameTooltip:SetInventoryItem("player", C_Container.ContainerIDToInventoryID(bag)) then
-            GameTooltip:SetText("Empty bag slot")
-        end
-        GameTooltip:Show()
-        hoverBag = bag
-        Dim()
-    end)
-    b:SetScript("OnLeave", function()
-        GameTooltip_Hide()
-        hoverBag = nil
-        Dim()
-    end)
-    bagButtons[bag] = b
-end
-
--- Character snapshots (bags only) ---------------------------
-local function Snapshot()
-    local old = db.chars[charKey]
-    if #slotList == 0 or (#items == 0 and old) then return end
-    local list = {}
-    for i, e in ipairs(slotList) do
-        local it = e.item
-        if it then
-            list[i] = { id = it.id, link = it.link, name = it.name, icon = it.icon, count = it.count,
-                quality = it.quality, ilvl = it.ilvl, boe = it.boe, cat = it.cat }
-        else
-            list[i] = false
-        end
-    end
-    db.chars[charKey] = { name = UnitName("player"), realm = GetRealmName(),
-        class = select(2, UnitClass("player")), money = GetMoney(), time = time(), slots = list }
-end
-
-local function ClassName(c)
-    local color = RAID_CLASS_COLORS[c.class]
-    local text = c.name .. " - " .. c.realm
-    return color and color:WrapTextInColorCode(text) or text
-end
-
 local function NewViewButton(parent)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(SIZE, SIZE)
@@ -730,33 +638,130 @@ local function ViewButton(i)
     return viewButtons[i]
 end
 
-local function CountOn(c, id)
-    local n = 0
-    for _, it in ipairs(c.slots or {}) do
-        if it and (it.id or tonumber((it.link or ""):match("item:(%d+)"))) == id then n = n + (it.count or 1) end
+-- Header ----------------------------------------------------
+local title = Text(win, 16)
+title:SetPoint("TOPLEFT", PAD, -12)
+local close = UI:ButtonBuilder({ parent = win, width = 22, height = 22, text = "X",
+    onClickScript = function() CloseAllBags() end })
+close:ClearAllPoints()
+close:SetPoint("TOPRIGHT", -PAD, -7)
+local money = Text(win, 14)
+local footer = Text(win, 13)
+footer:SetPoint("TOPRIGHT", -PAD, -67)
+
+local bagBar
+local bagToggle = IconButton(win, "INV_Misc_Bag_07", 24, "Show / hide bags", function()
+    if viewing then return end
+    db.showBags = not db.showBags
+    bagBar:SetShown(db.showBags)
+    Queue()
+end)
+bagToggle:SetPoint("TOPRIGHT", -PAD, -34)
+local altButton = IconButton(win, "INV_Misc_GroupLooking", 24, "Characters and gold", function() ShowAlts() end)
+altButton:SetPoint("RIGHT", bagToggle, "LEFT", -5, 0)
+local sortButton = IconButton(win, "INV_Pet_Broom", 24, "Sort bags", function() StartSort() end)
+sortButton:SetPoint("RIGHT", altButton, "LEFT", -5, 0)
+local sellButton = IconButton(win, "INV_Misc_Coin_02", 24, "Sell junk (vendor)", SellJunk)
+sellButton:SetPoint("RIGHT", sortButton, "LEFT", -5, 0)
+
+local backButton = UI:ButtonBuilder({ parent = win, width = 53, height = 24, text = "Back",
+    onClickScript = function()
+        viewing = nil
+        Render()
+        for _, list in ipairs(charLists) do
+            if list:IsVisible() then list:Update() end
+        end
+    end })
+backButton:ClearAllPoints()
+backButton:SetPoint("RIGHT", altButton, "LEFT", -5, 0)
+backButton:Hide()
+
+local configButton = IconButton(win, "Trade_Engineering", 22, "Settings", function() ToggleConfig() end)
+configButton:SetPoint("RIGHT", close, "LEFT", -5, 0)
+money:ClearAllPoints()
+money:SetPoint("RIGHT", configButton, "LEFT", -8, 0)
+
+-- Search box
+local search = UI:FrameBuilder({ parent = win, frameType = "EditBox", background = COLORS.panel, border = COLORS.border })
+search:ClearAllPoints()
+search:SetPoint("TOPLEFT", PAD, -34)
+local advButton = IconButton(win, "INV_Misc_Spyglass_03", 24, "Advanced search", function() ToggleAdvanced() end)
+advButton:SetPoint("RIGHT", sellButton, "LEFT", -5, 0)
+search:SetPoint("RIGHT", advButton, "LEFT", -6, 0)
+search:SetHeight(24)
+search:SetTextInsets(8, 8, 0, 0)
+search:SetAutoFocus(false)
+Font(search, 14)
+search:SetTextColor(unpack(COLORS.text))
+local placeholder = Text(search, 13)
+placeholder:SetPoint("LEFT", 8, 0)
+placeholder:SetText("Search...")
+placeholder:SetAlpha(0.5)
+search:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus() end)
+search:SetScript("OnEnterPressed", search.ClearFocus)
+search:SetScript("OnTextChanged", function(self)
+    local text = self:GetText()
+    placeholder:SetShown(text == "")
+    wipe(terms)
+    for _, token in ipairs(SplitOutsideQuotes(text:lower(), "%s")) do
+        local t = ParseTerm(token)
+        if t then terms[#terms + 1] = t end
     end
-    return n
+    Dim()
+end)
+
+-- Category filters
+local function UpdateFilters()
+    for name, b in pairs(railButtons) do
+        b.normalBorderColor = filter == name and ACCENT or LINE
+        b:SetBackdropBorderColor(unpack(b.normalBorderColor))
+    end
+    Dim()
 end
 
-if TooltipDataProcessor then
-    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
-        if tooltip ~= GameTooltip or not (db and db.tooltipCounts) then return end
-        local id = SafeNum(data and data.id, nil)
-        if not id then return end
-        local total, lines = 0, 0
-        for key, c in pairs(db.chars) do
-            local n = key == charKey and C_Item.GetItemCount(id) or CountOn(c, id)
-            if n > 0 then
-                tooltip:AddDoubleLine(ClassName(c), n)
-                total, lines = total + n, lines + 1
-            end
-        end
-        if lines > 1 then tooltip:AddDoubleLine("Total", total) end
+for i, cat in ipairs(CATS) do
+    local b = IconButton(win, cat[2], 20, cat[1], function()
+        filter = filter ~= cat[1] and cat[1] or nil
+        UpdateFilters()
     end)
+    b:SetPoint("TOPLEFT", PAD + (i - 1) * 23, -63)
+    railButtons[cat[1]] = b
+end
+
+-- Bag bar ---------------------------------------------------
+bagBar = Panel(win)
+bagBar:SetSize(5 * 34 + 6, 40)
+bagBar:SetPoint("BOTTOMLEFT", win, "TOPLEFT", 0, 4)
+
+for i = 1, 5 do
+    local bag = Enum.BagIndex.Backpack + i
+    local b = IconButton(bagBar, "INV_Misc_Bag_08", 32, nil, function()
+        local slot = C_Container.ContainerIDToInventoryID(bag)
+        if CursorHasItem() then PutItemInBag(slot) else PickupBagFromSlot(slot) end
+    end)
+    b:SetPoint("LEFT", 4 + (i - 1) * 34, 0)
+    b:RegisterForDrag("LeftButton")
+    b:SetScript("OnDragStart", function() PickupBagFromSlot(C_Container.ContainerIDToInventoryID(bag)) end)
+    b:SetScript("OnReceiveDrag", function() PutItemInBag(C_Container.ContainerIDToInventoryID(bag)) end)
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetFrameStrata("TOOLTIP")
+        if not GameTooltip:SetInventoryItem("player", C_Container.ContainerIDToInventoryID(bag)) then
+            GameTooltip:SetText("Empty bag slot")
+        end
+        GameTooltip:Show()
+        hoverBag = bag
+        Dim()
+    end)
+    b:SetScript("OnLeave", function()
+        GameTooltip_Hide()
+        hoverBag = nil
+        Dim()
+    end)
+    bagButtons[bag] = b
 end
 
 -- Character lists -------------------------------------------
-local ROW = 36
 local function UpdateCharLists()
     for _, list in ipairs(charLists) do
         if list:IsVisible() then list:Update() end
@@ -846,6 +851,9 @@ local function CharList(parent, width, visible)
             if key then
                 local c, row = db.chars[key], Row(i)
                 local color = RAID_CLASS_COLORS[c.class]
+                if isLegacy then 
+                    c.realm = "Forever"
+                end
                 local free = 0
                 for _, it in ipairs(c.slots or {}) do if not it then free = free + 1 end end
                 row.key = key
@@ -877,7 +885,8 @@ local function CharList(parent, width, visible)
     return list
 end
 
-altPanel = Panel(win)
+-- Characters panel ------------------------------------------
+local altPanel = Panel(win)
 altPanel:SetWidth(290); altPanel:SetFrameStrata("DIALOG"); altPanel:SetClampedToScreen(true)
 altPanel:EnableMouse(true); altPanel:SetPoint("TOPRIGHT", win, "TOPLEFT", -4, 0); altPanel:Hide()
 local altTitle = Text(altPanel, 13); altTitle:SetPoint("TOPLEFT", 8, -7); altTitle:SetText("Characters")
@@ -885,19 +894,13 @@ local altClose = UI:ButtonBuilder({ parent = altPanel, width = 16, height = 16, 
 altClose:ClearAllPoints(); altClose:SetPoint("TOPRIGHT", -6, -5)
 local altList = CharList(altPanel, 278, 8); altList:SetPoint("TOPLEFT", 6, -26)
 
-function ShowAlts()
-    if altPanel:IsShown() then altPanel:Hide() return end
-    advPanel:Hide()
-    local count = 0; for _ in pairs(db.chars) do count = count + 1 end
-    local shown = math.max(1, math.min(count, 8))
-    altList:SetHeight(shown * ROW + 18); altPanel:SetHeight(shown * ROW + 50)
-    altPanel:Show(); altList:Update()
-end
-
 -- Advanced search (left of SkBagsFrame) ---------------------
+local advPanel = Panel(win)
 do
-    advPanel = Panel(win)
-    advPanel:SetSize(248, 454)
+    -- Rows below the quality grid move with the number of qualities.
+    local typeTop = -120 - math.ceil(#QUALITY_LABELS / 2) * 24
+
+    advPanel:SetSize(248, 238 - typeTop)
     advPanel:SetFrameStrata("DIALOG")
     advPanel:SetClampedToScreen(true)
     advPanel:EnableMouse(true)
@@ -933,19 +936,19 @@ do
     Label("Name (comma = or)", 10, -10); nameBox = Input(10, -26, 228)
     Label("Exclude", 10, -54); excludeBox = Input(10, -70, 228)
     Label("Quality", 10, -100)
-    for i, name in ipairs(QUALITYLABELS) do
+    for i, name in ipairs(QUALITY_LABELS) do
         local _, _, _, hex = C_Item.GetItemQualityColor(i - 1)
         qualities[i] = Toggle("|c" .. hex .. name:gsub("^%l", string.upper) .. "|r", i, -116)
         qualities[i].key = name
     end
-    Label("Type", 10, -216)
-    for i, name in ipairs({ "Gear", "Consumables", "Materials", "Quest", "Other", "Junk" }) do
-        types[i] = Toggle(name, i, -232); types[i].key = name:lower()
+    Label("Type", 10, typeTop)
+    for i, cat in ipairs(CATS) do
+        types[i] = Toggle(cat[1], i, typeTop - 16); types[i].key = cat[1]:lower()
     end
-    Label("Item level: min", 10, -312); Label("max", 126, -312)
-    minBox, maxBox = Input(10, -328, 112), Input(126, -328, 112)
+    Label("Item level: min", 10, typeTop - 96); Label("max", 126, typeTop - 96)
+    minBox, maxBox = Input(10, typeTop - 112, 112), Input(126, typeTop - 112, 112)
     minBox:SetNumeric(true); maxBox:SetNumeric(true)
-    boe = Toggle("Bind on Equip", 1, -360)
+    boe = Toggle("Bind on Equip", 1, typeTop - 144)
 
     local function Selected(src)
         local keys = {}; for _, b in ipairs(src) do if b.selected then keys[#keys + 1] = b.key end end
@@ -1010,8 +1013,8 @@ do
         excludeBox:SetText(table.concat(excluded, ", "))
     end
 
-    Button("Search", 10, -420, 112, Apply)
-    Button("Clear", 126, -420, 112, function() search:SetText(""); Load() end)
+    Button("Search", 10, typeTop - 204, 112, Apply)
+    Button("Clear", 126, typeTop - 204, 112, function() search:SetText(""); Load() end)
 
     function ToggleAdvanced()
         if advPanel:IsShown() then advPanel:Hide() return end
@@ -1020,9 +1023,18 @@ do
     end
 end
 
+function ShowAlts()
+    if altPanel:IsShown() then altPanel:Hide() return end
+    advPanel:Hide()
+    local count = 0; for _ in pairs(db.chars) do count = count + 1 end
+    local shown = math.max(1, math.min(count, 8))
+    altList:SetHeight(shown * ROW + 18); altPanel:SetHeight(shown * ROW + 50)
+    altPanel:Show(); altList:Update()
+end
+
 -- Settings window -------------------------------------------
+local cfgPanel = Panel(UIParent)
 do
-    cfgPanel = Panel(UIParent)
     cfgPanel:SetSize(440, 470); cfgPanel:SetFrameStrata("DIALOG"); cfgPanel:SetClampedToScreen(true)
     cfgPanel:SetPoint("CENTER", UIParent, "CENTER", 0, 0); cfgPanel:EnableMouse(true); cfgPanel:SetMovable(true)
     cfgPanel:RegisterForDrag("LeftButton"); cfgPanel:SetScript("OnDragStart", cfgPanel.StartMoving)
@@ -1101,7 +1113,7 @@ do
     end
 end
 
--- Render -----------------------------------------------------
+-- Render ----------------------------------------------------
 local function Place(frame, i)
     local cell = SIZE + GAP
     frame:SetSize(SIZE, SIZE); frame:ClearAllPoints()
@@ -1146,7 +1158,7 @@ function Render()
         b.icon:SetTexture(GetInventoryItemTexture("player", C_Container.ContainerIDToInventoryID(bag)) or ICONS .. "INV_Misc_Bag_08")
         b.icon:SetDesaturated(C_Container.GetContainerNumSlots(bag) == 0)
     end
-    title:SetText(ClassName(alt or db.chars[charKey] or { name = UnitName("player"), realm = GetRealmName() }))
+    title:SetText(ClassName(alt or db.chars[charKey] or { playerName, realm = GetRealmName() }, isLegacy))
     footer:SetText(("%d / %d free"):format(free, total))
     money:SetText(SKLib.Util.FormatMoney(shownMoney))
     UpdateFilters(); dirty = false
@@ -1159,17 +1171,7 @@ function Queue()
     C_Timer.After(0, function() renderQueued = false; Render() end)
 end
 
-sell = function()
-    if not (MerchantFrame and MerchantFrame:IsShown()) then print("SkBags: open a vendor first."); return end
-    local sold = 0
-    for _, item in ipairs(items) do
-        if item.cat == "Junk" and not item.noValue and not item.locked and sold < 12 then
-            C_Container.UseContainerItem(item.bag, item.slot); sold = sold + 1
-        end
-    end
-    print("SkBags: sold " .. sold .. " junk stacks.")
-end
-
+-- Window scripts --------------------------------------------
 win:SetScript("OnShow", function() if dirty then Render() end end)
 win:SetScript("OnHide", function()
     altPanel:Hide(); advPanel:Hide(); cfgPanel:Hide()
@@ -1183,12 +1185,32 @@ win:SetScript("OnDragStop", function(self)
     self:ClearAllPoints(); self:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMRIGHT", db.x, db.y)
 end)
 
+-- Item tooltip counts ---------------------------------------
+if TooltipDataProcessor then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
+        if tooltip ~= GameTooltip or not (db and db.tooltipCounts) then return end
+        local id = SafeNum(data and data.id, nil)
+        if not id then return end
+        local total, lines = 0, 0
+        for key, c in pairs(db.chars) do
+            local n = key == charKey and C_Item.GetItemCount(id) or CountOn(c, id)
+            if n > 0 then
+                tooltip:AddDoubleLine(ClassName(c), n)
+                total, lines = total + n, lines + 1
+            end
+        end
+        if lines > 1 then tooltip:AddDoubleLine("Total", total) end
+    end)
+end
+
+-- Blizzard bag takeover -------------------------------------
 local function Sync()
     syncQueued = false
     local open = false
     for _, f in ipairs(blizzard) do if f:IsShown() then open = true end end
     win:SetShown(open)
 end
+
 local function QueueSync()
     if syncQueued then return end
     syncQueued = true; C_Timer.After(0, Sync)
@@ -1208,6 +1230,7 @@ local function TakeOver()
     end
 end
 
+-- Events ----------------------------------------------------
 local events = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "BAG_UPDATE_DELAYED",
     "ITEM_LOCK_CHANGED", "BAG_UPDATE_COOLDOWN", "PLAYER_MONEY", "GET_ITEM_INFO_RECEIVED", "PLAYER_LOGOUT", "MERCHANT_SHOW" }) do
@@ -1218,12 +1241,12 @@ events:SetScript("OnEvent", function(_, event, arg1)
         SkBagsDB = SkBagsDB or {}; db = SkBagsDB
         for k, v in pairs(DEFAULTS) do if db[k] == nil then db[k] = v end end
         db.chars = db.chars or {}; db.ignoredItems = {}
-        charKey = UnitName("player") .. "-" .. GetRealmName(); db.favorites = nil
+        charKey = playerName .. "-" .. GetRealmName(); db.favorites = nil
         win:SetUserPlaced(false); win:ClearAllPoints()
         win:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMRIGHT", db.x or -40, db.y or 110)
         CreatePool(); TakeOver()
     elseif event == "MERCHANT_SHOW" then
-        if db.autoSell then C_Timer.After(0.2, function() Scan(); sell(); Queue() end) end
+        if db.autoSell then C_Timer.After(0.2, function() Scan(); SellJunk(); Queue() end) end
         return
     elseif event == "PLAYER_LOGOUT" then
         Scan(); Snapshot(); return
