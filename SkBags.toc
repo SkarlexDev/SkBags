@@ -1,0 +1,10 @@
+## Interface: 120107, 120200
+## Title: SkBags
+## Notes: Unified event-driven bag addon for Retail
+## Author: Skarlex
+## Version: 0.0.2
+## Dependencies: SKLib
+## SavedVariables: SkBagsDB
+
+SkBags.lua
+SkBank.lua
