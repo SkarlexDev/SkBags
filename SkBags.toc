@@ -1,10 +1,24 @@
 ## Interface: 120107, 120200, 16001, 16002
 ## Title: SkBags
-## Notes: Unified event-driven bag addon
-## Author: Skarlex
-## Version: 0.0.4
+## Notes: Bags and bank
+## Version: 0.0.5
 ## Dependencies: SKLib
-## SavedVariables: SkBagsDB
+## SavedVariables: SkBagsDB, SkBankDB
 
-SkBags.lua
-SkBank.lua
+Core\Init.lua
+Core\Items.lua
+UI\Widgets.lua
+UI\ItemButtons.lua
+UI\Settings.lua
+Search\Query.lua
+Search\Advanced.lua
+Bags\Sort.lua
+Bags\Characters.lua
+Bags\Window.lua
+Bags\Settings.lua
+Bank\Data.lua
+Bank\Gold.lua
+Bank\TabEditor.lua
+Bank\Tabs.lua
+Bank\BagSlots.lua
+Bank\Window.lua
