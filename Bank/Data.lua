@@ -69,38 +69,111 @@ function Bank.CurrentData()
     return c and c.bank
 end
 
--- One item per tick, so the server keeps up
-function Bank.DepositReagents()
+-- Item transfers --------------------------------------------
+local function IsReagent(id)
+    return select(6, C_Item.GetItemInfoInstant(id)) == Enum.ItemClass.Tradegoods
+end
+
+local function IsAllowed(kind, bag, slot)
+    if not C_Bank.IsItemAllowedInBankType then return true end
+    local ok, result = pcall(C_Bank.IsItemAllowedInBankType, kind, ItemLocation:CreateFromBagAndSlot(bag, slot))
+    return ok and result
+end
+
+local function AddSlots(queue, bag, filter)
+    for slot = 1, C_Container.GetContainerNumSlots(bag) do
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        local id = info and ns.SafeNum(info.itemID, nil)
+        if id and not info.isLocked and filter(id, bag, slot) then
+            queue[#queue + 1] = { bag = bag, slot = slot, id = id }
+        end
+    end
+end
+
+-- Is there room in the bags for this item? (the reagent bag only takes reagents)
+local function HasRoom(id)
+    for bag = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
+        local free, family = C_Container.GetContainerNumFreeSlots(bag)
+        local usable
+        if bag == Enum.BagIndex.ReagentBag then usable = IsReagent(id) else usable = (family or 0) == 0 end
+        if usable and (free or 0) > 0 then return true end
+    end
+    return false
+end
+
+-- One move at a time: the next one starts only after the server has finished the
+-- previous one, otherwise the client answers with "Internal bag error"
+local TICK, PAUSE, TIMEOUT, MAX_FAILS = 0.1, 0.4, 3, 3
+
+local function RunQueue(queue, kind, withdraw, emptyMessage)
+    if #queue == 0 then print("SkBank: " .. emptyMessage) return end
+    local index, pending, sentAt, fails, skipped = 0, nil, 0, 0, 0
+
+    local function Stop(message)
+        depositing:Cancel()
+        depositing = nil
+        if message then print("SkBank: " .. message) end
+    end
+
+    depositing = C_Timer.NewTicker(TICK, function()
+        if not Bank.open then Stop() return end
+        local elapsed = GetTime() - sentAt
+
+        if pending then
+            local info = C_Container.GetContainerItemInfo(pending.bag, pending.slot)
+            local moved = not info or ns.SafeNum(info.itemID, nil) ~= pending.id
+                or ns.SafeNum(info.stackCount, 1) ~= pending.count
+            if moved and not (info and info.isLocked) then
+                if elapsed < PAUSE then return end
+                fails = 0
+            else
+                if elapsed < TIMEOUT then return end
+                fails, skipped = fails + 1, skipped + 1
+                if fails >= MAX_FAILS then Stop("stopped, items are not moving (is the destination full?).") return end
+            end
+            pending = nil
+        end
+
+        index = index + 1
+        local e = queue[index]
+        if not e then
+            Stop(skipped > 0 and (skipped .. " stacks could not be moved.") or nil)
+            return
+        end
+        local info = C_Container.GetContainerItemInfo(e.bag, e.slot)
+        if not info or ns.SafeNum(info.itemID, nil) ~= e.id then return end
+        if info.isLocked or (withdraw and not HasRoom(e.id)) then
+            skipped = skipped + 1
+            return
+        end
+        e.count = ns.SafeNum(info.stackCount, 1)
+        pending, sentAt = e, GetTime()
+        pcall(C_Container.UseContainerItem, e.bag, e.slot, nil, kind)
+    end)
+end
+
+local function Deposit(filter, emptyMessage)
     if depositing or not Bank.open then return end
     local kind, queue = Bank.Kind(), {}
     for bag = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
-        for slot = 1, C_Container.GetContainerNumSlots(bag) do
-            local info = C_Container.GetContainerItemInfo(bag, slot)
-            local id = info and ns.SafeNum(info.itemID, nil)
-            if id and not info.isLocked
-                and select(6, C_Item.GetItemInfoInstant(id)) == Enum.ItemClass.Tradegoods then
-                local allowed = true
-                if C_Bank.IsItemAllowedInBankType then
-                    local ok, result = pcall(C_Bank.IsItemAllowedInBankType, kind,
-                        ItemLocation:CreateFromBagAndSlot(bag, slot))
-                    allowed = not ok or result
-                end
-                if allowed then queue[#queue + 1] = { bag = bag, slot = slot, id = id } end
-            end
-        end
+        AddSlots(queue, bag, function(id, b, slot) return filter(id) and IsAllowed(kind, b, slot) end)
     end
-    if #queue == 0 then print("SkBank: no reagents to deposit.") return end
-    local index = 0
-    depositing = C_Timer.NewTicker(0.15, function(ticker)
-        index = index + 1
-        local e = queue[index]
-        local info = Bank.open and e and C_Container.GetContainerItemInfo(e.bag, e.slot)
-        if info and ns.SafeNum(info.itemID, nil) == e.id then
-            pcall(C_Container.UseContainerItem, e.bag, e.slot, nil, kind)
-        end
-        if index >= #queue or not Bank.open then
-            ticker:Cancel()
-            depositing = nil
-        end
-    end)
+    RunQueue(queue, kind, false, emptyMessage)
 end
+
+local function Withdraw(filter, emptyMessage)
+    if depositing or not Bank.open then return end
+    local kind, queue = Bank.Kind(), {}
+    for _, tab in ipairs(C_Bank.FetchPurchasedBankTabData(kind) or {}) do
+        AddSlots(queue, tab.ID, filter)
+    end
+    RunQueue(queue, kind, true, emptyMessage)
+end
+
+-- "Items" means everything except reagents: those have their own buttons
+local function IsNotReagent(id) return not IsReagent(id) end
+
+function Bank.DepositReagents() Deposit(IsReagent, "no reagents to deposit.") end
+function Bank.DepositItems() Deposit(IsNotReagent, "no items to deposit.") end
+function Bank.WithdrawReagents() Withdraw(IsReagent, "no reagents to withdraw.") end
+function Bank.WithdrawItems() Withdraw(IsNotReagent, "no items to withdraw.") end

@@ -1,8 +1,9 @@
 ## Interface: 120107, 120200, 16001, 16002
 ## Title: SkBags
 ## Notes: Bags and bank
-## Version: 0.0.5
+## Version: 0.0.6
 ## Dependencies: SKLib
+## IconTexture: Interface\AddOns\SkBags\core\Media\Textures\Logo
 ## SavedVariables: SkBagsDB, SkBankDB
 
 Core\Init.lua

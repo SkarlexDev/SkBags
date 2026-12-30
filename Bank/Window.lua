@@ -4,7 +4,7 @@ local UI, COLORS, Bank = ns.UI, ns.COLORS, ns.Bank
 local TOPBAR, BOTTOM, GAP = 106, 76, 3
 local db -- ns.bankDB after login
 local frame, title, status, hint, search, advanced, ToggleAdvanced
-local sortButton, reagentButton, buyButton, modal, cfg, bagSlots, hoverBag
+local sortButton, reagentButton, withdrawReagentButton, depositItemsButton, withdrawItemsButton, buyButton, modal, cfg, bagSlots, hoverBag
 local warbandText, depositButton, withdrawButton, depositAllButton, withdrawAllButton
 local buttons, tabButtons, typeButtons, entries = {}, {}, {}, {}
 local syncQueued = false
@@ -149,6 +149,12 @@ function Bank.Refresh()
         Bank.open and "  |cff40ff40live|r" or "") or "")
     sortButton:SetShown(Bank.open)
     reagentButton:SetShown(Bank.open)
+    withdrawReagentButton:SetShown(Bank.open)
+    local warbandItems = Bank.open and Bank.type == "warband"
+    if ns.hasWarband then
+        depositItemsButton:SetShown(warbandItems)
+        withdrawItemsButton:SetShown(warbandItems)
+    end
     if bagSlots then
         if Bank.open and #tabs == 0 then hint:SetText("No bank yet. Click Purchase (the first one is free).") end
         bagSlots:Update(tabs)
@@ -160,6 +166,8 @@ function Bank.Refresh()
         buyButton:ClearAllPoints()
         if #tabs == 0 then
             buyButton:SetPoint("TOP", hint, "BOTTOM", 0, -12)
+        elseif warbandItems then
+            buyButton:SetPoint("RIGHT", depositItemsButton, "LEFT", -6, 0)
         else
             buyButton:SetPoint("BOTTOMRIGHT", -12, 40)
         end
@@ -186,8 +194,19 @@ local function BuildSettings()
     cfg:FooterButton("Theme colors", 10, function() SlashCmdList.SKLIB() end)
 end
 
+-- Right-click in the bags is Blizzard code: it deposits into the bank type selected
+-- on the (hidden) Blizzard frame, so that frame has to follow our selection.
+local function SyncBlizzardTab()
+    if not (ns.hasWarband and Bank.open and frame and frame:IsShown()) then return end
+    if not (BankFrame and BankFrame.SetTab) then return end
+    local id
+    if Bank.type == "warband" then id = BankFrame.accountBankTabID else id = BankFrame.characterBankTabID end
+    if id then pcall(BankFrame.SetTab, BankFrame, id) end
+end
+
 local function SelectBank(kind)
     Bank.type = kind
+    SyncBlizzardTab()
     Bank.editor:Hide()
     Bank.Refresh()
 end
@@ -274,7 +293,6 @@ local function Build()
         restore = nil
     end)
     local advButton = UI.IconButton(frame, "INV_Misc_Spyglass_03", 26, "Advanced search", function() ToggleAdvanced() end)
-    advButton:SetPoint("LEFT", search, "RIGHT", 6, 0)
     sortButton = UI.Button(frame, "Sort", 70, function() if C_Container.SortBank then
             pcall(C_Container.SortBank, Bank.Kind())
         else
@@ -283,6 +301,17 @@ local function Build()
     sortButton:SetPoint("TOPRIGHT", -12, -44)
     reagentButton = UI.Button(frame, "Deposit reagents", 128, Bank.DepositReagents)
     reagentButton:SetPoint("RIGHT", sortButton, "LEFT", -6, 0)
+    withdrawReagentButton = UI.Button(frame, "Withdraw reagents", 136, Bank.WithdrawReagents)
+    withdrawReagentButton:SetPoint("RIGHT", reagentButton, "LEFT", -6, 0)
+    advButton:SetPoint("RIGHT", withdrawReagentButton, "LEFT", -6, 0)
+    search:SetPoint("RIGHT", advButton, "LEFT", -6, 0) -- the box takes the space that is left
+
+    if ns.hasWarband then
+        withdrawItemsButton = UI.Button(frame, "Withdraw items", 112, Bank.WithdrawItems, 24)
+        withdrawItemsButton:SetPoint("BOTTOMRIGHT", -12, 40)
+        depositItemsButton = UI.Button(frame, "Deposit items", 104, Bank.DepositItems, 24)
+        depositItemsButton:SetPoint("RIGHT", withdrawItemsButton, "LEFT", -6, 0)
+    end
 
     -- footer: warband gold
     if ns.hasWarband then
@@ -335,6 +364,7 @@ local function Open()
     db.allTabs = true
     frame:Show()
     Bank.Refresh()
+    C_Timer.After(0, SyncBlizzardTab) -- after Blizzard has set up its own frame
 end
 
 local function Sync()
@@ -365,6 +395,8 @@ ns.On("BANKFRAME_OPENED", function()
 end)
 ns.On("BANKFRAME_CLOSED", function()
     Bank.open = false
+    -- a hidden panel makes bag right-click ignore the bank type we selected (avoids taint)
+    if ns.hasWarband and BankFrame and BankFrame.BankPanel then BankFrame.BankPanel:Hide() end
     if frame then frame:Hide() end
 end)
 for _, event in ipairs({ "BAG_UPDATE_DELAYED", "ITEM_LOCK_CHANGED", "PLAYERBANKSLOTS_CHANGED",
